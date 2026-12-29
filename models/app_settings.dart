@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../localization/app_files.dart';
+
 enum SavedImageFormat { png, jpg, bmp }
 
 class AppSettings {
@@ -25,23 +27,18 @@ class AppSettings {
   String get formatLabel => extension.toUpperCase();
 
   static Future<AppSettings> load() async {
-    final overridePath = Platform.environment['MARS_CAMERA_CONFIG'];
-    final executableConfig = File(
-      '${File(Platform.resolvedExecutable).parent.path}${Platform.pathSeparator}app_config.json',
+    final configFile = AppFiles.config(
+      'app_config.json',
+      overrideVariable: 'MARS_CAMERA_CONFIG',
     );
-    final currentDirectoryConfig = File(
-      '${Directory.current.path}${Platform.pathSeparator}app_config.json',
-    );
-    final configFile = overridePath != null && overridePath.trim().isNotEmpty
-        ? File(overridePath.trim())
-        : await executableConfig.exists()
-        ? executableConfig
-        : currentDirectoryConfig;
     if (!await configFile.exists()) {
-      throw FileSystemException(
-        'App config file was not found',
-        configFile.path,
-      );
+      await configFile.parent.create(recursive: true);
+      await configFile.writeAsString(r'''{
+  "image_format": "png",
+  "save_directory": "%USERPROFILE%\\Pictures\\MarsCamera",
+  "jpeg_quality": 92
+}
+''', flush: true);
     }
 
     final source = await configFile.readAsString();
@@ -87,9 +84,7 @@ class AppSettings {
     if (isAbsolute) return Directory(path);
 
     final configDirectory = configFile.absolute.parent.path;
-    return Directory(
-      '$configDirectory${Platform.pathSeparator}$path',
-    ).absolute;
+    return Directory('$configDirectory${Platform.pathSeparator}$path').absolute;
   }
 
   static String _expandEnvironmentVariables(String path) {

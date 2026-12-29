@@ -1,7 +1,11 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide Text, SelectableText;
+import 'package:mars_camera_app/localization/app_language.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../features/iai/iai_feature_page.dart';
+import '../features/conveyor/conveyor_speed_page.dart';
 import '../models/app_settings.dart';
 import '../models/camera_frame.dart';
 import '../services/image_saver.dart';
@@ -35,6 +39,13 @@ class _CameraScreenState extends State<CameraScreen> {
     _client.addListener(_refresh);
     _frameSubscription = _client.frames.listen(_onFrame);
     unawaited(_startBundledBridge());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final error = AppLanguage.instance.lastError;
+      if (!mounted || error == null) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not load translations: $error')),
+      );
+    });
   }
 
   Future<void> _startBundledBridge() async {
@@ -42,10 +53,61 @@ class _CameraScreenState extends State<CameraScreen> {
     await bridge.start();
     if (!mounted) return;
     if (bridge.isRunning) {
+      setState(() => _message = null);
       await _client.connect(_host.text.trim(), int.parse(_port.text));
+    } else if (bridge.setupIssue != null) {
+      final issue = bridge.setupIssue!;
+      setState(() => _message = issue.message);
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted) await _showBridgeSetupDialog(issue);
     } else if (bridge.errorMessage != null) {
       setState(() => _message = 'Camera Bridge: ${bridge.errorMessage}');
     }
+  }
+
+  Future<void> _showBridgeSetupDialog(BridgeSetupIssue issue) async {
+    final retry = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Camera Bridge セットアップエラー'),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(issue.message),
+            const SizedBox(height: 12),
+            const Text('Bridgeフォルダー'),
+            SelectableText(issue.directoryPath),
+            if (issue.missingItems.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text('不足している項目: ${issue.missingItems.join(', ')}'),
+              const SizedBox(height: 12),
+              const Text(
+                'ビルド済みのMarsCameraBridgeフォルダーの中身をすべてコピーしてください。'
+                'exe、_internal、bridge_config.jsonが必要です。',
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () =>
+                Clipboard.setData(ClipboardData(text: issue.directoryPath)),
+            child: const Text('パスをコピー'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('閉じる'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('再確認'),
+          ),
+        ],
+      ),
+    );
+    if (retry == true && mounted) await _startBundledBridge();
   }
 
   Future<void> _loadSettings() async {
@@ -122,12 +184,61 @@ class _CameraScreenState extends State<CameraScreen> {
 
   @override
   Widget build(BuildContext context) {
+    AppLanguageScope.of(context);
     final cameras = _latest.values.toList()
       ..sort((a, b) => a.cameraNumber.compareTo(b.cameraNumber));
     return Scaffold(
       appBar: AppBar(
         title: const Text('Mars Camera'),
         actions: [
+          PopupMenuButton<String>(
+            tooltip: translateText('Language'),
+            icon: const Icon(Icons.language),
+            onSelected: (value) async {
+              final language = AppLanguage.instance;
+              if (value == 'reload') {
+                await language.load();
+              } else {
+                await language.select(value);
+              }
+              if (!context.mounted) return;
+              if (language.lastError != null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      value == 'reload'
+                          ? 'Could not load translations: ${language.lastError}'
+                          : 'Could not save language: ${language.lastError}',
+                    ),
+                  ),
+                );
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'en', child: Text('English')),
+              PopupMenuItem(value: 'ja', child: Text('Japanese')),
+              PopupMenuItem(
+                value: 'reload',
+                child: Text('Reload translations'),
+              ),
+            ],
+          ),
+          TextButton.icon(
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) => ConveyorSpeedPage(client: _client),
+              ),
+            ),
+            icon: const Icon(Icons.speed),
+            label: const Text('Conveyor Speed'),
+          ),
+          TextButton.icon(
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(builder: (_) => const IaiFeaturePage()),
+            ),
+            icon: const Icon(Icons.apps),
+            label: const Text('Feature'),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 20),
             child: _StatusBadge(connected: _client.connected),
@@ -148,6 +259,14 @@ class _CameraScreenState extends State<CameraScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                 child: SelectableText(_message!),
               ),
+            ),
+          if (BridgeProcessManager.instance.setupIssue != null)
+            TextButton.icon(
+              onPressed: BridgeProcessManager.instance.isStarting
+                  ? null
+                  : _startBundledBridge,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Bridgeを再確認'),
             ),
           Expanded(
             child: cameras.isEmpty
@@ -215,8 +334,8 @@ class _CameraScreenState extends State<CameraScreen> {
               child: TextField(
                 controller: _host,
                 decoration: const InputDecoration(
-                  labelText: 'Bridge host',
-                  hintText: '127.0.0.1',
+                  label: Text('Bridge host'),
+                  hint: Text('127.0.0.1'),
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -229,8 +348,8 @@ class _CameraScreenState extends State<CameraScreen> {
                 controller: _port,
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
-                  labelText: 'Port',
-                  hintText: '8765',
+                  label: Text('Port'),
+                  hint: Text('8765'),
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -305,6 +424,7 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    AppLanguageScope.of(context);
     final color = connected ? Colors.greenAccent : Colors.white54;
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -330,6 +450,7 @@ class _CameraTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    AppLanguageScope.of(context);
     final captured = frame.capturedAt.toLocal().toString().split('.').first;
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -343,7 +464,7 @@ class _CameraTile extends StatelessWidget {
               '${frame.width} × ${frame.height}   Frame ${frame.blockId}',
             ),
             trailing: IconButton.filledTonal(
-              tooltip: 'Save this image as $formatLabel',
+              tooltip: translateText('Save this image as $formatLabel'),
               onPressed: () => onSave(frame),
               icon: const Icon(Icons.save_alt),
             ),

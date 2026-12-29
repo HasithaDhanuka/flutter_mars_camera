@@ -4,6 +4,18 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+class BridgeSetupIssue {
+  const BridgeSetupIssue({
+    required this.directoryPath,
+    required this.message,
+    this.missingItems = const [],
+  });
+
+  final String directoryPath;
+  final String message;
+  final List<String> missingItems;
+}
+
 /// Starts the bundled camera bridge and shuts it down with the Flutter app.
 class BridgeProcessManager extends ChangeNotifier {
   BridgeProcessManager._();
@@ -11,34 +23,40 @@ class BridgeProcessManager extends ChangeNotifier {
   static final BridgeProcessManager instance = BridgeProcessManager._();
 
   Process? _process;
-  Completer<void>? _readyCompleter;
   bool _isStarting = false;
   bool _isRunning = false;
   bool _isStopping = false;
   String? _errorMessage;
   String? _lastStderrLine;
+  BridgeSetupIssue? _setupIssue;
 
   bool get isStarting => _isStarting;
   bool get isRunning => _isRunning;
   String? get errorMessage => _errorMessage;
+  BridgeSetupIssue? get setupIssue => _setupIssue;
 
   Future<void> start() async {
     if (!Platform.isWindows || _process != null || _isStarting) return;
 
     _isStarting = true;
     _errorMessage = null;
+    _lastStderrLine = null;
+    _setupIssue = null;
     notifyListeners();
 
     Process? process;
     final ready = Completer<void>();
-    _readyCompleter = ready;
     try {
-      final bundleDirectory = _findBridgeDirectory();
-      if (bundleDirectory == null) {
-        throw StateError(
-          'Camera Bridge folder was not found beside the app. '
-          'Build with tools\\build_windows_release.ps1.',
+      final bundleDirectory = _bridgeDirectory();
+      try {
+        await bundleDirectory.create(recursive: true);
+      } on FileSystemException catch (error) {
+        _setupIssue = BridgeSetupIssue(
+          directoryPath: bundleDirectory.path,
+          message: 'bridgeフォルダーを作成できませんでした。書き込み権限とパスを確認してください。\n$error',
         );
+        _errorMessage = _setupIssue!.message;
+        return;
       }
 
       final executable = File(
@@ -47,16 +65,28 @@ class BridgeProcessManager extends ChangeNotifier {
       final config = File(
         '${bundleDirectory.path}${Platform.pathSeparator}bridge_config.json',
       );
+      final internal = Directory(
+        '${bundleDirectory.path}${Platform.pathSeparator}_internal',
+      );
+      final missing = <String>[
+        if (!await executable.exists()) 'MarsCameraBridge.exe',
+        if (!await config.exists()) 'bridge_config.json',
+        if (!await internal.exists()) '_internal',
+      ];
+      if (missing.isNotEmpty) {
+        _setupIssue = BridgeSetupIssue(
+          directoryPath: bundleDirectory.path,
+          message:
+              'Python Camera Bridgeのファイルが不足しています。Bridge一式をこのフォルダーへコピーしてください。',
+          missingItems: missing,
+        );
+        _errorMessage = _setupIssue!.message;
+        return;
+      }
       final logs = Directory(
         '${bundleDirectory.path}${Platform.pathSeparator}logs',
       );
       await logs.create(recursive: true);
-      if (!await executable.exists()) {
-        throw FileSystemException('Bridge executable was not found', executable.path);
-      }
-      if (!await config.exists()) {
-        throw FileSystemException('Bridge config was not found', config.path);
-      }
 
       process = await Process.start(
         executable.path,
@@ -103,7 +133,9 @@ class BridgeProcessManager extends ChangeNotifier {
           }
           if (!ready.isCompleted) {
             ready.completeError(
-              StateError('Camera Bridge exited before it was ready (code $code).'),
+              StateError(
+                'Camera Bridge exited before it was ready (code $code).',
+              ),
             );
           }
         }),
@@ -122,7 +154,6 @@ class BridgeProcessManager extends ChangeNotifier {
       }
     } finally {
       _isStarting = false;
-      _readyCompleter = null;
       notifyListeners();
     }
   }
@@ -154,17 +185,15 @@ class BridgeProcessManager extends ChangeNotifier {
     }
   }
 
-  Directory? _findBridgeDirectory() {
+  Directory _bridgeDirectory() {
     final override = Platform.environment['MARS_CAMERA_BRIDGE_DIR'];
     if (override != null && override.trim().isNotEmpty) {
-      return Directory(override.trim());
+      return Directory(override.trim()).absolute;
     }
 
     final executableDirectory = File(Platform.resolvedExecutable).parent;
-    final packagedDirectory = Directory(
+    return Directory(
       '${executableDirectory.path}${Platform.pathSeparator}bridge',
     );
-    if (packagedDirectory.existsSync()) return packagedDirectory;
-    return null;
   }
 }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/legacy.dart';
 
+import 'localization/app_language.dart';
 import 'screens/camera_screen.dart';
 import 'services/bridge_process_manager.dart';
 
@@ -13,7 +14,8 @@ Future<void> main() async {
     await windowManager.setPreventClose(true);
     windowManager.addListener(_AppWindowListener());
   }
-  runApp(const MarsCameraApp());
+  await AppLanguage.instance.load();
+  runApp(AppLanguageScope(child: const MarsCameraApp()));
 }
 
 class MarsCameraApp extends StatelessWidget {
