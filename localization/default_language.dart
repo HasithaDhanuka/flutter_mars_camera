@@ -1117,6 +1117,42 @@ const defaultLanguageJson = r'''{
     "Global Flagはコントローラー内部のフラグです。物理入力ポートは変化しません。SELプログラムが使用中の番号を確認してください。": {
       "en": "Global Flags are internal controller flags. Physical inputs do not change. Check which numbers are in use by SEL programs.",
       "ja": "Global Flagはコントローラー内部のフラグです。物理入力ポートは変化しません。SELプログラムが使用中の番号を確認してください。"
+    },
+    "Distance (mm)": {
+      "en": "Distance (mm)",
+      "ja": "距離（mm）"
+    },
+    "Enter a distance in mm": {
+      "en": "Enter a distance in mm",
+      "ja": "距離を mm で入力してください"
+    },
+    "Enter a distance greater than zero": {
+      "en": "Enter a distance greater than zero",
+      "ja": "0 より大きい距離を入力してください"
+    },
+    "Waiting for a valid speed": {
+      "en": "Waiting for a valid speed",
+      "ja": "有効な速度の計測を待っています"
+    },
+    "Estimated travel time: {0} ms": {
+      "en": "Estimated travel time: {0} ms",
+      "ja": "推定移動時間: {0} ms"
+    },
+    "Uses the current measured speed, assuming constant speed.": {
+      "en": "Uses the current measured speed, assuming constant speed.",
+      "ja": "現在の計測速度を使用し、一定速度として計算します。"
+    },
+    "Average speed: {0} mm/s": {
+      "en": "Average speed: {0} mm/s",
+      "ja": "平均速度: {0} mm/s"
+    },
+    "Current speed: {0} mm/s": {
+      "en": "Current speed: {0} mm/s",
+      "ja": "現在速度: {0} mm/s"
+    },
+    "Uses the measured speed, assuming constant speed.": {
+      "en": "Uses the measured speed, assuming constant speed.",
+      "ja": "計測速度を使用し、一定速度として計算します。"
     }
   }
 }
