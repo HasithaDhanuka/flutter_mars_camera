@@ -7,6 +7,7 @@ import 'package:mars_camera_app/localization/app_language.dart';
 import '../../models/camera_frame.dart';
 import '../../models/conveyor_measurement.dart';
 import '../../services/mars_camera_client.dart';
+import 'conveyor_travel_time_panel.dart';
 
 /// Live camera 2 view. Images stay in memory and are never saved here.
 class ConveyorSpeedPage extends StatefulWidget {
@@ -23,6 +24,8 @@ class _ConveyorSpeedPageState extends State<ConveyorSpeedPage> {
   Timer? _freshnessTimer;
   CameraFrame? _frame;
   DateTime? _lastReceived;
+  DateTime? _lastAnalysisAt;
+  ConveyorMeasurement? _lastMeasurement;
   bool _stale = false;
 
   @override
@@ -32,16 +35,24 @@ class _ConveyorSpeedPageState extends State<ConveyorSpeedPage> {
     _subscription = widget.client.frames.listen(_onFrame);
     widget.client.setConveyorEnabled(true);
     _freshnessTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      final stale =
-          _lastReceived != null &&
-          DateTime.now().difference(_lastReceived!) >
-              const Duration(seconds: 2);
+      final stale = _lastReceived == null
+          ? _frame != null
+          : DateTime.now().difference(_lastReceived!) >
+                const Duration(seconds: 2);
       if (mounted && stale != _stale) setState(() => _stale = stale);
     });
   }
 
   void _connectionChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {
+      if (!widget.client.connected) {
+        _lastReceived = null;
+        _lastAnalysisAt = null;
+        _lastMeasurement = null;
+        _stale = _frame != null;
+      }
+    });
   }
 
   void _onFrame(CameraFrame frame) {
@@ -51,6 +62,12 @@ class _ConveyorSpeedPageState extends State<ConveyorSpeedPage> {
       _frame?.dispose();
       _frame = copy;
       _lastReceived = DateTime.now();
+      // Raw camera frames can arrive between analyzed frames.
+      // Keep the latest analysis until a newer analysis arrives.
+      if (frame.conveyor != null) {
+        _lastMeasurement = frame.conveyor;
+        _lastAnalysisAt = _lastReceived;
+      }
       _stale = false;
     });
   }
@@ -75,9 +92,7 @@ class _ConveyorSpeedPageState extends State<ConveyorSpeedPage> {
         title: const Text('Conveyor Speed'),
         actions: [
           TextButton.icon(
-            onPressed: widget.client.connected
-                ? widget.client.resetConveyor
-                : null,
+            onPressed: widget.client.connected ? _resetConveyor : null,
             icon: const Icon(Icons.restart_alt),
             label: const Text('Reset'),
           ),
@@ -86,31 +101,72 @@ class _ConveyorSpeedPageState extends State<ConveyorSpeedPage> {
       ),
       body: Padding(
         padding: const EdgeInsets.all(16),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final image = _image(frame, measurement);
-            final details = _details(_stale ? null : measurement);
-            if (constraints.maxWidth >= 850) {
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: image),
-                  const SizedBox(width: 16),
-                  SizedBox(width: 280, child: details),
-                ],
-              );
-            }
-            return Column(
-              children: [
-                Expanded(child: image),
-                const SizedBox(height: 8),
-                SizedBox(height: 220, child: details),
-              ],
-            );
-          },
+        child: Column(
+          children: [
+            ConveyorTravelTimePanel(
+              speedMmS: _travelSpeed,
+              usesAverage: _usesAverage,
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final image = _image(frame, measurement);
+                  final details = _details(
+                    _analysisIsFresh ? _lastMeasurement : null,
+                  );
+                  if (constraints.maxWidth >= 850) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: image),
+                        const SizedBox(width: 16),
+                        SizedBox(width: 280, child: details),
+                      ],
+                    );
+                  }
+                  return Column(
+                    children: [
+                      Expanded(child: image),
+                      const SizedBox(height: 8),
+                      SizedBox(height: 220, child: details),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
+  }
+
+  bool get _analysisIsFresh =>
+      widget.client.connected &&
+      !_stale &&
+      _lastAnalysisAt != null &&
+      DateTime.now().difference(_lastAnalysisAt!) <= const Duration(seconds: 2);
+
+  double? _positiveMagnitude(double? value) =>
+      value != null && value.isFinite && value != 0 ? value.abs() : null;
+
+  bool get _usesAverage =>
+      _analysisIsFresh &&
+      _lastMeasurement?.error == null &&
+      _positiveMagnitude(_lastMeasurement?.averageMmS) != null;
+
+  double? get _travelSpeed {
+    if (!_analysisIsFresh || _lastMeasurement?.error != null) return null;
+    return _positiveMagnitude(_lastMeasurement?.averageMmS) ??
+        _positiveMagnitude(_lastMeasurement?.speedMmS);
+  }
+
+  void _resetConveyor() {
+    setState(() {
+      _lastAnalysisAt = null;
+      _lastMeasurement = null;
+    });
+    widget.client.resetConveyor();
   }
 
   Widget _image(CameraFrame? frame, ConveyorMeasurement? measurement) {
