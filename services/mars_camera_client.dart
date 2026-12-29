@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import '../models/camera_frame.dart';
+import '../models/conveyor_measurement.dart';
 
 /// Python BridgeのTCP接続とRGB8画像の受信を担当します。
 /// パケット形式: 4 byte big-endian header長 | JSON header | RGB8 pixels
@@ -26,6 +27,7 @@ class MarsCameraClient extends ChangeNotifier {
   Uint8List? _pixels;
   int _pixelsUsed = 0;
   bool _disposed = false;
+  bool _conveyorEnabled = false;
 
   bool connected = false;
   bool connecting = false;
@@ -48,6 +50,7 @@ class MarsCameraClient extends ChangeNotifier {
       );
       _socket = socket;
       socket.setOption(SocketOption.tcpNoDelay, true);
+      if (_conveyorEnabled) _sendConveyorCommand('START');
       connected = true;
       connecting = false;
       status = 'Connected to $host:$port';
@@ -64,6 +67,23 @@ class MarsCameraClient extends ChangeNotifier {
       errorMessage = error.toString();
       status = 'Connection failed';
       notifyListeners();
+    }
+  }
+
+  void setConveyorEnabled(bool enabled) {
+    _conveyorEnabled = enabled;
+    _sendConveyorCommand(enabled ? 'START' : 'STOP');
+  }
+
+  void resetConveyor() => _sendConveyorCommand('RESET');
+
+  void _sendConveyorCommand(String command) {
+    try {
+      _socket?.write('CONVEYOR $command\n');
+    } on SocketException catch (error) {
+      errorMessage = error.toString();
+    } on StateError catch (error) {
+      errorMessage = error.toString();
     }
   }
 
@@ -89,7 +109,8 @@ class MarsCameraClient extends ChangeNotifier {
         _lengthUsed += count;
         offset += count;
         if (_lengthUsed == 4) {
-          _headerLength = ByteData.sublistView(_lengthBytes).getUint32(0, Endian.big);
+          _headerLength = ByteData.sublistView(_lengthBytes)
+              .getUint32(0, Endian.big);
           if (_headerLength! < 2 || _headerLength! > 65536) {
             _protocolError('Invalid header length: $_headerLength');
             return;
@@ -101,7 +122,9 @@ class MarsCameraClient extends ChangeNotifier {
 
       if (_header == null) {
         final needed = _headerLength! - _headerBuilder!.length;
-        final count = needed < bytes.length - offset ? needed : bytes.length - offset;
+        final count = needed < bytes.length - offset
+            ? needed
+            : bytes.length - offset;
         _headerBuilder!.add(bytes.sublist(offset, offset + count));
         offset += count;
         if (_headerBuilder!.length == _headerLength) {
@@ -115,10 +138,14 @@ class MarsCameraClient extends ChangeNotifier {
             final height = (_header!['height'] as num).toInt();
             final length = (_header!['data_length'] as num).toInt();
             if (width <= 0 || height <= 0 || length != width * height * 3) {
-              throw const FormatException('Invalid RGB8 dimensions or data length');
+              throw const FormatException(
+                'Invalid RGB8 dimensions or data length',
+              );
             }
             if (_header!['pixel_format'] != 'RGB8') {
-              throw FormatException('Unsupported format: ${_header!['pixel_format']}');
+              throw FormatException(
+                'Unsupported format: ${_header!['pixel_format']}',
+              );
             }
             _pixels = Uint8List(length);
             _pixelsUsed = 0;
@@ -132,7 +159,9 @@ class MarsCameraClient extends ChangeNotifier {
 
       final target = _pixels!;
       final remaining = target.length - _pixelsUsed;
-      final count = remaining < bytes.length - offset ? remaining : bytes.length - offset;
+      final count = remaining < bytes.length - offset
+          ? remaining
+          : bytes.length - offset;
       target.setRange(_pixelsUsed, _pixelsUsed + count, bytes, offset);
       _pixelsUsed += count;
       offset += count;
@@ -143,7 +172,12 @@ class MarsCameraClient extends ChangeNotifier {
     }
   }
 
-  int _copy(Uint8List target, int targetOffset, Uint8List source, int sourceOffset) {
+  int _copy(
+    Uint8List target,
+    int targetOffset,
+    Uint8List source,
+    int sourceOffset,
+  ) {
     final remaining = target.length - targetOffset;
     final available = source.length - sourceOffset;
     final count = remaining < available ? remaining : available;
@@ -178,36 +212,32 @@ class MarsCameraClient extends ChangeNotifier {
         source += 3;
         target += 4;
       }
-      ui.decodeImageFromPixels(
-        rgba,
-        width,
-        height,
-        ui.PixelFormat.rgba8888,
-        (image) {
-          _decoding.remove(index);
-          if (!_disposed && _frames.hasListener) {
-            final capturedMs =
-                (frame.header['captured_unix_ms'] as num?)?.toInt() ??
-                    DateTime.now().millisecondsSinceEpoch;
-            final blockId = (frame.header['block_id'] as num?)?.toInt() ?? 0;
-            _frames.add(
-              CameraFrame(
-                cameraIndex: frame.cameraIndex,
-                cameraNumber: frame.cameraNumber,
-                width: width,
-                height: height,
-                blockId: blockId,
-                capturedAt: DateTime.fromMillisecondsSinceEpoch(capturedMs),
-                image: image,
-              ),
-            );
-          } else {
-            image.dispose();
-          }
-          _decodeNext(index);
-        },
-        rowBytes: width * 4,
-      );
+      ui.decodeImageFromPixels(rgba, width, height, ui.PixelFormat.rgba8888, (
+        image,
+      ) {
+        _decoding.remove(index);
+        if (!_disposed && _frames.hasListener) {
+          final capturedMs =
+              (frame.header['captured_unix_ms'] as num?)?.toInt() ??
+              DateTime.now().millisecondsSinceEpoch;
+          final blockId = (frame.header['block_id'] as num?)?.toInt() ?? 0;
+          _frames.add(
+            CameraFrame(
+              cameraIndex: frame.cameraIndex,
+              cameraNumber: frame.cameraNumber,
+              width: width,
+              height: height,
+              blockId: blockId,
+              capturedAt: DateTime.fromMillisecondsSinceEpoch(capturedMs),
+              image: image,
+              conveyor: ConveyorMeasurement.fromJson(frame.header['conveyor']),
+            ),
+          );
+        } else {
+          image.dispose();
+        }
+        _decodeNext(index);
+      }, rowBytes: width * 4);
     } catch (error) {
       _decoding.remove(index);
       errorMessage = 'Image decode failed: $error';
@@ -262,7 +292,12 @@ class MarsCameraClient extends ChangeNotifier {
 }
 
 class _PendingFrame {
-  const _PendingFrame(this.header, this.rgb, this.cameraIndex, this.cameraNumber);
+  const _PendingFrame(
+    this.header,
+    this.rgb,
+    this.cameraIndex,
+    this.cameraNumber,
+  );
 
   final Map<String, dynamic> header;
   final Uint8List rgb;
